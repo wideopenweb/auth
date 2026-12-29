@@ -1,0 +1,7 @@
+name = "wowa-authentication"
+main = "src/worker.mjs"
+compatibility_date = "2026-01-01"
+
+[vars]
+WOWA_ISSUER = "https://auth.wideopenweb.com"
+WOWA_ALLOWED_ORIGINS = "https://benlackey.com,https://wideopenweb.com"

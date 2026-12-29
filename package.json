@@ -1,0 +1,16 @@
+{
+  "name": "wowa-authentication",
+  "version": "0.1.0",
+  "description": "Wide Open Web Auth (WOWA) — stateless, portable, zero-database OAuth attestation broker.",
+  "type": "module",
+  "scripts": {
+    "dev": "node src/node.mjs",
+    "start": "node src/node.mjs",
+    "keygen": "node scripts/keygen.mjs",
+    "test": "node --test test/*.test.mjs"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "license": "Apache-2.0"
+}
