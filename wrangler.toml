@@ -3,5 +3,6 @@ main = "src/worker.mjs"
 compatibility_date = "2026-01-01"
 
 [vars]
-WOWA_ISSUER = "https://auth.wideopenweb.com"
+# Leave WOWA_ISSUER unset to auto-detect from the request URL (e.g. *.workers.dev),
+# or set it explicitly once a custom domain like https://auth.wideopenweb.com is attached.
 WOWA_ALLOWED_ORIGINS = "https://benlackey.com,https://wideopenweb.com"
