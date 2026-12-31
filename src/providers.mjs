@@ -105,34 +105,6 @@ export const PROVIDERS = {
     },
   },
 
-  facebook: {
-    id: 'facebook',
-    label: 'Facebook',
-    authorizeUrl: 'https://www.facebook.com/v21.0/dialog/oauth',
-    tokenUrl: 'https://graph.facebook.com/v21.0/oauth/access_token',
-    scope: 'public_profile,email',
-    supportsPkce: false,
-    envKeys: ['FACEBOOK_CLIENT_ID', 'FACEBOOK_CLIENT_SECRET'],
-    async fetchIdentity(accessToken, fetchImpl = fetch) {
-      const url = new URL('https://graph.facebook.com/v21.0/me');
-      url.searchParams.set('fields', 'id,name,email,picture.type(large)');
-      url.searchParams.set('access_token', accessToken);
-      const res = await fetchImpl(url.toString());
-      if (!res.ok) throw new Error(`Facebook /me fetch failed (${res.status})`);
-      const u = await res.json();
-      return {
-        provider: 'facebook',
-        provider_sub: String(u.id),
-        handle: `facebook:${u.id}`,
-        name: u.name || 'Facebook User',
-        email: u.email || null,
-        email_verified: Boolean(u.email),
-        avatar: u.picture?.data?.url || null,
-        profile_url: null,
-      };
-    },
-  },
-
   x: {
     id: 'x',
     label: 'X',
@@ -159,6 +131,34 @@ export const PROVIDERS = {
         email_verified: false,
         avatar: u.profile_image_url ? u.profile_image_url.replace('_normal', '_400x400') : null,
         profile_url: u.username ? `https://x.com/${u.username}` : null,
+      };
+    },
+  },
+
+  facebook: {
+    id: 'facebook',
+    label: 'Facebook',
+    authorizeUrl: 'https://www.facebook.com/v21.0/dialog/oauth',
+    tokenUrl: 'https://graph.facebook.com/v21.0/oauth/access_token',
+    scope: 'public_profile,email',
+    supportsPkce: false,
+    envKeys: ['FACEBOOK_CLIENT_ID', 'FACEBOOK_CLIENT_SECRET'],
+    async fetchIdentity(accessToken, fetchImpl = fetch) {
+      const url = new URL('https://graph.facebook.com/v21.0/me');
+      url.searchParams.set('fields', 'id,name,email,picture.type(large)');
+      url.searchParams.set('access_token', accessToken);
+      const res = await fetchImpl(url.toString());
+      if (!res.ok) throw new Error(`Facebook /me fetch failed (${res.status})`);
+      const u = await res.json();
+      return {
+        provider: 'facebook',
+        provider_sub: String(u.id),
+        handle: `facebook:${u.id}`,
+        name: u.name || 'Facebook User',
+        email: u.email || null,
+        email_verified: Boolean(u.email),
+        avatar: u.picture?.data?.url || null,
+        profile_url: null,
       };
     },
   },
