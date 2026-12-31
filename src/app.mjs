@@ -384,6 +384,34 @@ export function createWowaApp(env = {}, { fetchImpl = fetch } = {}) {
         );
       }
 
+      // Privacy Policy & Terms of Service (for OAuth provider branding)
+      if (request.method === 'GET' && pathname === '/privacy') {
+        return html(`<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Privacy Policy — WOW Auth</title>
+<style>body{font-family:-apple-system,BlinkMacSystemFont,sans-serif;max-width:680px;margin:48px auto;padding:0 20px;line-height:1.65;color:#edf2f7;background:#0c111b}a{color:#6ee7b7}</style></head>
+<body><h1>WOW Auth Privacy Policy</h1>
+<p><strong>Wide Open Web Auth (WOWA)</strong> is a stateless, zero-database OAuth attestation broker.</p>
+<ul>
+<li><strong>What we receive:</strong> When you sign in with an identity provider (such as GitHub or Google), WOW Auth reads only your basic profile information (name, handle/email, avatar URL) needed to verify your identity.</li>
+<li><strong>What we store:</strong> Nothing. WOW Auth does not maintain a user database, does not persist personal data, and does not sell or share data with third parties.</li>
+<li><strong>How your identity is used:</strong> WOW Auth mints a short-lived (1-hour) signed attestation token (<code>wowa+jwt</code>) and returns it directly to the Wide Open Web site you initiated sign-in from.</li>
+<li><strong>Contact:</strong> <a href="https://wideopenweb.com">wideopenweb.com</a></li>
+</ul></body></html>`);
+      }
+
+      if (request.method === 'GET' && pathname === '/terms') {
+        return html(`<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Terms of Service — WOW Auth</title>
+<style>body{font-family:-apple-system,BlinkMacSystemFont,sans-serif;max-width:680px;margin:48px auto;padding:0 20px;line-height:1.65;color:#edf2f7;background:#0c111b}a{color:#6ee7b7}</style></head>
+<body><h1>WOW Auth Terms of Service</h1>
+<p><strong>Wide Open Web Auth (WOWA)</strong> is an open-source, stateless identity verification bridge provided &ldquo;as is&rdquo; without warranty.</p>
+<ul>
+<li>By signing in through WOW Auth, you authorize it to verify your basic profile with your chosen OAuth provider and pass a signed attestation back to the requesting Wide Open Web site.</li>
+<li>Individual sites that accept WOW Auth attestations govern their own content and moderation policies.</li>
+<li>Source code: <a href="https://github.com/wideopenweb/authentication">github.com/wideopenweb/authentication</a></li>
+</ul></body></html>`);
+      }
+
       // Provider status
       if (request.method === 'GET' && pathname === '/providers') {
         return json({
