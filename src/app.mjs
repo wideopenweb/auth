@@ -261,7 +261,7 @@ function renderLoginPage({ providers, redirectUri }) {
       margin-bottom: 12px;
     }
     h1 {
-      margin: 0 0 6px;
+      margin: 0 0 20px;
       font-size: 1.35rem;
       font-weight: 700;
     }
@@ -348,7 +348,6 @@ function renderLoginPage({ providers, redirectUri }) {
   <main class="card">
     <div class="badge">Wide Open Web Auth</div>
     <h1>Sign in with WOW Auth</h1>
-    <p class="subtitle">Choose an identity provider to continue to <strong>${escapeHtml(hostLabel)}</strong>.</p>
     <div class="providers">
       ${providerButtons}
     </div>
