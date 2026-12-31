@@ -132,6 +132,36 @@ export const PROVIDERS = {
       };
     },
   },
+
+  x: {
+    id: 'x',
+    label: 'X',
+    authorizeUrl: 'https://x.com/i/oauth2/authorize',
+    tokenUrl: 'https://api.x.com/2/oauth2/token',
+    scope: 'tweet.read users.read',
+    supportsPkce: true,
+    tokenAuth: 'basic',
+    envKeys: ['X_CLIENT_ID', 'X_CLIENT_SECRET'],
+    async fetchIdentity(accessToken, fetchImpl = fetch) {
+      const res = await fetchImpl(
+        'https://api.x.com/2/users/me?user.fields=profile_image_url,name,username',
+        { headers: { Authorization: `Bearer ${accessToken}` } }
+      );
+      if (!res.ok) throw new Error(`X /2/users/me fetch failed (${res.status})`);
+      const json = await res.json();
+      const u = json.data || {};
+      return {
+        provider: 'x',
+        provider_sub: String(u.id || ''),
+        handle: u.username ? `x:${u.username}` : `x:${u.id}`,
+        name: u.name || u.username || 'X User',
+        email: null,
+        email_verified: false,
+        avatar: u.profile_image_url ? u.profile_image_url.replace('_normal', '_400x400') : null,
+        profile_url: u.username ? `https://x.com/${u.username}` : null,
+      };
+    },
+  },
 };
 
 export function getProviderConfig(providerId, env) {
@@ -154,21 +184,26 @@ export function listConfiguredProviders(env) {
 export async function exchangeAuthorizationCode(provider, { code, redirectUri, codeVerifier }, fetchImpl = fetch) {
   const params = new URLSearchParams({
     client_id: provider.clientId,
-    client_secret: provider.clientSecret,
     code,
     redirect_uri: redirectUri,
     grant_type: 'authorization_code',
   });
+  const headers = {
+    'Content-Type': 'application/x-www-form-urlencoded',
+    Accept: 'application/json',
+  };
+  if (provider.tokenAuth === 'basic') {
+    headers.Authorization = `Basic ${btoa(`${provider.clientId}:${provider.clientSecret}`)}`;
+  } else {
+    params.set('client_secret', provider.clientSecret);
+  }
   if (provider.supportsPkce && codeVerifier) {
     params.set('code_verifier', codeVerifier);
   }
 
   const res = await fetchImpl(provider.tokenUrl, {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/x-www-form-urlencoded',
-      Accept: 'application/json',
-    },
+    headers,
     body: params.toString(),
   });
 
