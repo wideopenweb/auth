@@ -180,6 +180,167 @@ function renderHomePage({ issuer, providers, ephemeralKey }) {
 </html>`;
 }
 
+function escapeHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function renderLoginPage({ providers, redirectUri }) {
+  let hostLabel = '';
+  try {
+    hostLabel = new URL(redirectUri).host;
+  } catch {
+    hostLabel = redirectUri;
+  }
+
+  const providerButtons = providers
+    .map((p) => {
+      if (p.configured) {
+        return `<a class="provider-btn provider-active" href="/auth/${escapeHtml(p.id)}?redirect_uri=${encodeURIComponent(redirectUri)}">
+          <span class="provider-name">Continue with ${escapeHtml(p.label)}</span>
+          <span class="provider-arrow">&rarr;</span>
+        </a>`;
+      }
+      return `<div class="provider-btn provider-disabled" aria-disabled="true">
+        <span class="provider-name">${escapeHtml(p.label)}</span>
+        <span class="provider-soon">Coming soon</span>
+      </div>`;
+    })
+    .join('\n      ');
+
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sign in with WOW Auth</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px 16px;
+      background: #0c111b;
+      color: #edf2f7;
+      font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+    .card {
+      width: 100%;
+      max-width: 400px;
+      background: #131b2b;
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      border-radius: 14px;
+      padding: 28px 24px;
+      box-shadow: 0 12px 36px rgba(0, 0, 0, 0.45);
+    }
+    .badge {
+      display: inline-block;
+      font-size: 0.72rem;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: #6ee7b7;
+      background: rgba(110, 231, 183, 0.12);
+      padding: 3px 9px;
+      border-radius: 999px;
+      margin-bottom: 12px;
+    }
+    h1 {
+      margin: 0 0 6px;
+      font-size: 1.35rem;
+      font-weight: 700;
+    }
+    .subtitle {
+      margin: 0 0 22px;
+      font-size: 0.9rem;
+      color: #a0aec0;
+    }
+    .subtitle strong {
+      color: #edf2f7;
+    }
+    .providers {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .provider-btn {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 12px 16px;
+      border-radius: 10px;
+      text-decoration: none;
+      font-size: 0.95rem;
+      font-weight: 600;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      transition: background 0.15s ease, border-color 0.15s ease;
+    }
+    .provider-active {
+      background: #1a263b;
+      color: #edf2f7;
+    }
+    .provider-active:hover {
+      background: #22324d;
+      border-color: #6ee7b7;
+    }
+    .provider-arrow {
+      color: #6ee7b7;
+    }
+    .provider-disabled {
+      background: rgba(255, 255, 255, 0.02);
+      border-color: rgba(255, 255, 255, 0.06);
+      color: #718096;
+      cursor: not-allowed;
+    }
+    .provider-soon {
+      font-size: 0.75rem;
+      font-weight: 500;
+      color: #718096;
+    }
+    .footer {
+      margin-top: 20px;
+      padding-top: 16px;
+      border-top: 1px solid rgba(255, 255, 255, 0.08);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 0.78rem;
+      color: #718096;
+    }
+    .footer a {
+      color: #a0aec0;
+      text-decoration: none;
+    }
+    .footer a:hover {
+      color: #edf2f7;
+      text-decoration: underline;
+    }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <div class="badge">Wide Open Web Auth</div>
+    <h1>Sign in with WOW Auth</h1>
+    <p class="subtitle">Choose an identity provider to continue to <strong>${escapeHtml(hostLabel)}</strong>.</p>
+    <div class="providers">
+      ${providerButtons}
+    </div>
+    <div class="footer">
+      <span>Stateless · No user database</span>
+      <a href="${escapeHtml(redirectUri)}">Cancel</a>
+    </div>
+  </main>
+</body>
+</html>`;
+}
+
 export function createWowaApp(env = {}, { fetchImpl = fetch } = {}) {
   let keyPromise = null;
   const getKeys = () => {
@@ -205,6 +366,20 @@ export function createWowaApp(env = {}, { fetchImpl = fetch } = {}) {
             issuer,
             providers: listConfiguredProviders(env),
             ephemeralKey: keys.ephemeral,
+          })
+        );
+      }
+
+      // Hosted WOW Auth sign-in chooser: GET /login?redirect_uri=...
+      if (request.method === 'GET' && pathname === '/login') {
+        const redirectUri = url.searchParams.get('redirect_uri') || `${issuer}/`;
+        if (!isAllowedRedirect(redirectUri, issuer, env)) {
+          return json({ error: 'redirect_uri origin is not in WOWA_ALLOWED_ORIGINS' }, 400);
+        }
+        return html(
+          renderLoginPage({
+            providers: listConfiguredProviders(env),
+            redirectUri,
           })
         );
       }
