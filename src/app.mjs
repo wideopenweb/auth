@@ -188,6 +188,13 @@ function escapeHtml(str) {
     .replace(/"/g, '&quot;');
 }
 
+const PROVIDER_ICONS = {
+  github: `<svg class="provider-icon" width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.56 0-.28-.01-1.02-.02-2-3.2.69-3.88-1.54-3.88-1.54-.52-1.33-1.28-1.69-1.28-1.69-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.76 2.7 1.25 3.36.96.1-.75.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.69 0-1.26.45-2.29 1.19-3.1-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11.05 11.05 0 0 1 5.79 0c2.21-1.49 3.18-1.18 3.18-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.84 1.19 3.1 0 4.42-2.69 5.39-5.26 5.68.41.36.78 1.06.78 2.14 0 1.55-.01 2.8-.01 3.18 0 .31.21.67.8.56A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5z"/></svg>`,
+  google: `<svg class="provider-icon" width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><path fill="#4285F4" d="M23.49 12.27c0-.85-.08-1.67-.22-2.45H12v4.64h6.44a5.5 5.5 0 0 1-2.39 3.61v3h3.87c2.26-2.08 3.57-5.15 3.57-8.8z"/><path fill="#34A853" d="M12 24c3.24 0 5.95-1.07 7.93-2.91l-3.87-3c-1.07.72-2.45 1.15-4.06 1.15-3.12 0-5.77-2.11-6.71-4.95H1.29v3.1A12 12 0 0 0 12 24z"/><path fill="#FBBC05" d="M5.29 14.29A7.18 7.18 0 0 1 4.91 12c0-.8.14-1.57.38-2.29v-3.1H1.29A12 12 0 0 0 0 12c0 1.94.46 3.77 1.29 5.39l4-3.1z"/><path fill="#EA4335" d="M12 4.76c1.76 0 3.34.61 4.58 1.8l3.44-3.44C17.95 1.19 15.24 0 12 0A12 12 0 0 0 1.29 6.61l4 3.1c.94-2.84 3.59-4.95 6.71-4.95z"/></svg>`,
+  microsoft: `<svg class="provider-icon" width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><rect x="1" y="1" width="10.5" height="10.5" fill="#F25022"/><rect x="12.5" y="1" width="10.5" height="10.5" fill="#7FBA00"/><rect x="1" y="12.5" width="10.5" height="10.5" fill="#00A4EF"/><rect x="12.5" y="12.5" width="10.5" height="10.5" fill="#FFB900"/></svg>`,
+  facebook: `<svg class="provider-icon" width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><path fill="#1877F2" d="M24 12.07C24 5.41 18.63 0 12 0S0 5.41 0 12.07c0 6.02 4.39 11.01 10.13 11.93v-8.44H7.08v-3.49h3.05V9.41c0-3.02 1.79-4.69 4.53-4.69 1.31 0 2.68.24 2.68.24v2.96h-1.51c-1.49 0-1.95.93-1.95 1.88v2.26h3.32l-.53 3.49h-2.79V24C19.61 23.08 24 18.09 24 12.07z"/></svg>`,
+};
+
 function renderLoginPage({ providers, redirectUri }) {
   let hostLabel = '';
   try {
@@ -198,14 +205,15 @@ function renderLoginPage({ providers, redirectUri }) {
 
   const providerButtons = providers
     .map((p) => {
+      const icon = PROVIDER_ICONS[p.id] || '';
       if (p.configured) {
         return `<a class="provider-btn provider-active" href="/auth/${escapeHtml(p.id)}?redirect_uri=${encodeURIComponent(redirectUri)}">
-          <span class="provider-name">Continue with ${escapeHtml(p.label)}</span>
+          <span class="provider-left">${icon}<span class="provider-name">Continue with ${escapeHtml(p.label)}</span></span>
           <span class="provider-arrow">&rarr;</span>
         </a>`;
       }
       return `<div class="provider-btn provider-disabled" aria-disabled="true">
-        <span class="provider-name">${escapeHtml(p.label)}</span>
+        <span class="provider-left">${icon}<span class="provider-name">${escapeHtml(p.label)}</span></span>
         <span class="provider-soon">Coming soon</span>
       </div>`;
     })
@@ -282,6 +290,18 @@ function renderLoginPage({ providers, redirectUri }) {
       border: 1px solid rgba(255, 255, 255, 0.14);
       transition: background 0.15s ease, border-color 0.15s ease;
     }
+    .provider-left {
+      display: inline-flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .provider-icon {
+      flex-shrink: 0;
+    }
+    .provider-disabled .provider-icon {
+      opacity: 0.45;
+      filter: grayscale(40%);
+    }
     .provider-active {
       background: #1a263b;
       color: #edf2f7;
@@ -309,9 +329,9 @@ function renderLoginPage({ providers, redirectUri }) {
       padding-top: 16px;
       border-top: 1px solid rgba(255, 255, 255, 0.08);
       display: flex;
-      justify-content: space-between;
+      justify-content: flex-end;
       align-items: center;
-      font-size: 0.78rem;
+      font-size: 0.82rem;
       color: #718096;
     }
     .footer a {
@@ -333,7 +353,6 @@ function renderLoginPage({ providers, redirectUri }) {
       ${providerButtons}
     </div>
     <div class="footer">
-      <span>Stateless · No user database</span>
       <a href="${escapeHtml(redirectUri)}">Cancel</a>
     </div>
   </main>
