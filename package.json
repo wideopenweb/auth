@@ -1,5 +1,5 @@
 {
-  "name": "wowa-authentication",
+  "name": "wowa-auth",
   "version": "0.1.0",
   "description": "Wide Open Web Auth (WOWA) — stateless, portable, zero-database OAuth attestation broker.",
   "type": "module",

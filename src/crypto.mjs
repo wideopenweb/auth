@@ -110,7 +110,11 @@ export async function signJwt(payload, keyMaterial, { typ = 'wowa+jwt', expiresI
   return `${signingInput}.${base64UrlEncode(new Uint8Array(sigBuf))}`;
 }
 
-export async function verifyJwt(token, publicKeyOrJwk, { expectedIssuer, expectedTyp } = {}) {
+export async function verifyJwt(
+  token,
+  publicKeyOrJwk,
+  { expectedIssuer, expectedTyp, expectedAudience } = {}
+) {
   if (!token || typeof token !== 'string') {
     throw new Error('Missing JWT');
   }
@@ -156,6 +160,13 @@ export async function verifyJwt(token, publicKeyOrJwk, { expectedIssuer, expecte
   }
   if (expectedIssuer && payload.iss !== expectedIssuer) {
     throw new Error(`Issuer mismatch: expected ${expectedIssuer}, got ${payload.iss}`);
+  }
+  if (expectedAudience) {
+    const aud = payload.aud;
+    const matches = Array.isArray(aud) ? aud.includes(expectedAudience) : aud === expectedAudience;
+    if (!matches) {
+      throw new Error(`Audience mismatch: expected ${expectedAudience}, got ${aud}`);
+    }
   }
 
   return { header, payload };

@@ -427,7 +427,7 @@ export function createWowaApp(env = {}, { fetchImpl = fetch } = {}) {
 <ul>
 <li>By signing in through WOW Auth, you authorize it to verify your basic profile with your chosen OAuth provider and pass a signed attestation back to the requesting Wide Open Web site.</li>
 <li>Individual sites that accept WOW Auth attestations govern their own content and moderation policies.</li>
-<li>Source code: <a href="https://github.com/wideopenweb/authentication">github.com/wideopenweb/authentication</a></li>
+<li>Source code: <a href="https://github.com/wideopenweb/auth">github.com/wideopenweb/auth</a></li>
 </ul></body></html>`);
       }
 
@@ -481,7 +481,6 @@ export function createWowaApp(env = {}, { fetchImpl = fetch } = {}) {
             provider: provider.id,
             redirect_uri: redirectUri,
             nonce,
-            code_verifier: codeVerifier,
           },
           keys,
           { typ: 'wowa-state+jwt', expiresInSeconds: STATE_TTL_SECONDS }
@@ -500,8 +499,9 @@ export function createWowaApp(env = {}, { fetchImpl = fetch } = {}) {
         }
 
         const isHttps = issuer.startsWith('https://');
+        const cookieValue = codeVerifier ? `${nonce}.${codeVerifier}` : nonce;
         const cookie = [
-          `${STATE_COOKIE}=${encodeURIComponent(nonce)}`,
+          `${STATE_COOKIE}=${encodeURIComponent(cookieValue)}`,
           'Path=/callback',
           'HttpOnly',
           'SameSite=Lax',
@@ -527,8 +527,47 @@ export function createWowaApp(env = {}, { fetchImpl = fetch } = {}) {
           return json({ error: `Provider '${providerId}' is not configured` }, 400);
         }
 
+        const isHttps = issuer.startsWith('https://');
+        const clearCookie = [
+          `${STATE_COOKIE}=`,
+          'Path=/callback',
+          'HttpOnly',
+          'SameSite=Lax',
+          'Max-Age=0',
+          ...(isHttps ? ['Secure'] : []),
+        ].join('; ');
+
         const oauthError = url.searchParams.get('error');
+        const stateToken = url.searchParams.get('state');
+        const cookies = parseCookies(request.headers.get('cookie'));
+        const rawCookie = cookies[STATE_COOKIE] || '';
+        const dotIdx = rawCookie.indexOf('.');
+        const cookieNonce = dotIdx === -1 ? rawCookie : rawCookie.slice(0, dotIdx);
+        const cookieCodeVerifier = dotIdx === -1 ? null : rawCookie.slice(dotIdx + 1);
+
         if (oauthError) {
+          if (stateToken && cookieNonce) {
+            try {
+              const { payload: sp } = await verifyJwt(stateToken, keys.publicKey, {
+                expectedIssuer: issuer,
+                expectedTyp: 'wowa-state+jwt',
+              });
+              if (
+                sp.provider === provider.id &&
+                sp.nonce === cookieNonce &&
+                isAllowedRedirect(sp.redirect_uri, issuer, env)
+              ) {
+                const target = new URL(sp.redirect_uri);
+                target.hash = `wowa_error=${encodeURIComponent(oauthError)}`;
+                return new Response(null, {
+                  status: 302,
+                  headers: { Location: target.toString(), 'Set-Cookie': clearCookie },
+                });
+              }
+            } catch {
+              // fall through to JSON error
+            }
+          }
           return json(
             { error: oauthError, error_description: url.searchParams.get('error_description') || '' },
             400
@@ -536,7 +575,6 @@ export function createWowaApp(env = {}, { fetchImpl = fetch } = {}) {
         }
 
         const code = url.searchParams.get('code');
-        const stateToken = url.searchParams.get('state');
         if (!code || !stateToken) {
           return json({ error: 'Missing code or state parameter' }, 400);
         }
@@ -556,9 +594,12 @@ export function createWowaApp(env = {}, { fetchImpl = fetch } = {}) {
           return json({ error: 'State provider mismatch' }, 400);
         }
 
-        const cookies = parseCookies(request.headers.get('cookie'));
-        if (!cookies[STATE_COOKIE] || cookies[STATE_COOKIE] !== statePayload.nonce) {
+        if (!cookieNonce || cookieNonce !== statePayload.nonce) {
           return json({ error: 'State CSRF cookie mismatch' }, 400);
+        }
+
+        if (provider.supportsPkce && !cookieCodeVerifier) {
+          return json({ error: 'Missing PKCE verifier cookie' }, 400);
         }
 
         try {
@@ -567,16 +608,19 @@ export function createWowaApp(env = {}, { fetchImpl = fetch } = {}) {
             {
               code,
               redirectUri: `${issuer}/callback/${provider.id}`,
-              codeVerifier: statePayload.code_verifier,
+              codeVerifier: cookieCodeVerifier,
             },
             fetchImpl
           );
 
           const identity = await provider.fetchIdentity(accessToken, fetchImpl);
+          const targetOrigin = new URL(statePayload.redirect_uri).origin;
           const attestation = await signJwt(
             {
               iss: issuer,
-              sub: identity.handle,
+              aud: targetOrigin,
+              jti: randomToken(16),
+              sub: `${identity.provider}:${identity.provider_sub}`,
               ...identity,
             },
             keys,
@@ -586,7 +630,6 @@ export function createWowaApp(env = {}, { fetchImpl = fetch } = {}) {
           const target = new URL(statePayload.redirect_uri);
           target.hash = `wowa_token=${encodeURIComponent(attestation)}`;
 
-          const clearCookie = `${STATE_COOKIE}=; Path=/callback; HttpOnly; SameSite=Lax; Max-Age=0`;
           return new Response(null, {
             status: 302,
             headers: {

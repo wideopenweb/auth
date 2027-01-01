@@ -15,7 +15,7 @@ export const PROVIDERS = {
       const headers = {
         Authorization: `Bearer ${accessToken}`,
         Accept: 'application/vnd.github+json',
-        'User-Agent': 'wowa-authentication',
+        'User-Agent': 'wowa-auth',
       };
       const userRes = await fetchImpl('https://api.github.com/user', { headers });
       if (!userRes.ok) throw new Error(`GitHub user fetch failed (${userRes.status})`);
@@ -23,18 +23,19 @@ export const PROVIDERS = {
 
       let email = user.email || null;
       let emailVerified = false;
-      if (!email) {
-        const emailRes = await fetchImpl('https://api.github.com/user/emails', { headers });
-        if (emailRes.ok) {
-          const emails = await emailRes.json();
+      const emailRes = await fetchImpl('https://api.github.com/user/emails', { headers });
+      if (emailRes.ok) {
+        const emails = await emailRes.json();
+        if (email) {
+          const match = emails.find((e) => e.email?.toLowerCase() === email.toLowerCase());
+          if (match) emailVerified = Boolean(match.verified);
+        } else {
           const primary = emails.find((e) => e.primary && e.verified) || emails.find((e) => e.verified);
           if (primary) {
             email = primary.email;
             emailVerified = Boolean(primary.verified);
           }
         }
-      } else {
-        emailVerified = true;
       }
 
       return {

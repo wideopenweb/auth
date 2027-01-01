@@ -5,7 +5,10 @@ import { base64UrlDecode, verifyJwt } from './crypto.mjs';
 
 const dec = new TextDecoder();
 
-export async function verifyWowaAttestation(token, { issuer, fetchImpl = fetch } = {}) {
+export async function verifyWowaAttestation(
+  token,
+  { issuer, allowedIssuers, expectedAudience, fetchImpl = fetch } = {}
+) {
   if (!token || typeof token !== 'string') {
     throw new Error('Missing WOWA token');
   }
@@ -14,8 +17,24 @@ export async function verifyWowaAttestation(token, { issuer, fetchImpl = fetch }
 
   const header = JSON.parse(dec.decode(base64UrlDecode(parts[0])));
   const unverifiedPayload = JSON.parse(dec.decode(base64UrlDecode(parts[1])));
-  const targetIssuer = (issuer || unverifiedPayload.iss || '').replace(/\/+$/, '');
-  if (!targetIssuer) throw new Error('Missing issuer');
+
+  const normalizedIssuer = issuer ? issuer.replace(/\/+$/, '') : '';
+  const normalizedAllowed = Array.isArray(allowedIssuers)
+    ? allowedIssuers.map((s) => String(s).replace(/\/+$/, '')).filter(Boolean)
+    : [];
+
+  if (!normalizedIssuer && normalizedAllowed.length === 0) {
+    throw new Error('Trusted issuer or allowedIssuers is required');
+  }
+
+  let targetIssuer = normalizedIssuer;
+  if (!targetIssuer) {
+    const claimedIss = String(unverifiedPayload.iss || '').replace(/\/+$/, '');
+    if (!claimedIss || !normalizedAllowed.includes(claimedIss)) {
+      throw new Error(`Untrusted issuer: ${claimedIss || '(missing)'}`);
+    }
+    targetIssuer = claimedIss;
+  }
 
   const jwksRes = await fetchImpl(`${targetIssuer}/.well-known/jwks.json`);
   if (!jwksRes.ok) {
@@ -28,5 +47,6 @@ export async function verifyWowaAttestation(token, { issuer, fetchImpl = fetch }
   return verifyJwt(token, jwk, {
     expectedIssuer: targetIssuer,
     expectedTyp: 'wowa+jwt',
+    expectedAudience,
   });
 }

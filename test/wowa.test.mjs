@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createWowaApp } from '../src/app.mjs';
-import { generateSigningKeyPair, verifyJwt } from '../src/crypto.mjs';
+import { base64UrlDecode, generateSigningKeyPair, verifyJwt } from '../src/crypto.mjs';
 import { verifyWowaAttestation } from '../src/verify.mjs';
 
 async function makeTestApp(extraEnv = {}, mockResponses = {}) {
@@ -16,6 +16,8 @@ async function makeTestApp(extraEnv = {}, mockResponses = {}) {
     GOOGLE_CLIENT_SECRET: 'goog_secret',
     MICROSOFT_CLIENT_ID: 'ms_id',
     MICROSOFT_CLIENT_SECRET: 'ms_secret',
+    X_CLIENT_ID: 'x_id',
+    X_CLIENT_SECRET: 'x_secret',
     FACEBOOK_CLIENT_ID: 'fb_id',
     FACEBOOK_CLIENT_SECRET: 'fb_secret',
     ...extraEnv,
@@ -58,6 +60,32 @@ test('JWKS and discovery endpoints expose ES256 public key', async () => {
   assert.equal(oidc.jwks_uri, 'https://auth.wideopenweb.com/.well-known/jwks.json');
 });
 
+test('hosted /login, /privacy, and /terms pages render cleanly', async () => {
+  const app = await makeTestApp();
+
+  const loginRes = await app.fetch(
+    new Request('https://auth.wideopenweb.com/login?redirect_uri=https://benlackey.com/')
+  );
+  assert.equal(loginRes.status, 200);
+  const loginHtml = await loginRes.text();
+  assert.match(loginHtml, /Sign in with WOW Auth/);
+  assert.match(loginHtml, /Continue with GitHub/);
+  assert.match(loginHtml, /Continue with X/);
+
+  const badLogin = await app.fetch(
+    new Request('https://auth.wideopenweb.com/login?redirect_uri=https://evil.example/')
+  );
+  assert.equal(badLogin.status, 400);
+
+  const privacyRes = await app.fetch(new Request('https://auth.wideopenweb.com/privacy'));
+  assert.equal(privacyRes.status, 200);
+  assert.match(await privacyRes.text(), /WOW Auth Privacy Policy/);
+
+  const termsRes = await app.fetch(new Request('https://auth.wideopenweb.com/terms'));
+  assert.equal(termsRes.status, 200);
+  assert.match(await termsRes.text(), /github\.com\/wideopenweb\/auth/);
+});
+
 test('blocks disallowed redirect_uri origins', async () => {
   const app = await makeTestApp();
   const res = await app.fetch(
@@ -68,11 +96,19 @@ test('blocks disallowed redirect_uri origins', async () => {
   assert.match(body.error, /WOWA_ALLOWED_ORIGINS/);
 });
 
-test('full GitHub OAuth flow issues verifiable WOWA attestation', async () => {
+test('full GitHub OAuth flow keeps PKCE verifier out of state JWT and issues immutable sub + aud', async () => {
+  let receivedCodeVerifier = null;
   const app = await makeTestApp(
     {},
     {
-      'https://github.com/login/oauth/access_token': { access_token: 'gho_test_token' },
+      'https://github.com/login/oauth/access_token': (_url, opts) => {
+        const params = new URLSearchParams(opts.body);
+        receivedCodeVerifier = params.get('code_verifier');
+        return { access_token: 'gho_test_token' };
+      },
+      'https://api.github.com/user/emails': [
+        { email: 'ben@example.com', primary: true, verified: true },
+      ],
       'https://api.github.com/user': {
         id: 42,
         login: 'benofben',
@@ -94,10 +130,17 @@ test('full GitHub OAuth flow issues verifiable WOWA attestation', async () => {
   const state = location.searchParams.get('state');
   assert.ok(state);
   assert.ok(location.searchParams.get('code_challenge'));
+
+  // Verify code_verifier is NOT leaked inside the unencrypted state JWT
+  const statePayload = JSON.parse(new TextDecoder().decode(base64UrlDecode(state.split('.')[1])));
+  assert.equal(statePayload.code_verifier, undefined, 'code_verifier must not be in state JWT');
+
   const setCookie = startRes.headers.get('set-cookie');
+  assert.match(setCookie, /HttpOnly/);
+  assert.match(setCookie, /Secure/);
   const cookiePair = setCookie.split(';')[0];
 
-  // 2. Callback with matching CSRF cookie
+  // 2. Callback with matching CSRF + PKCE cookie
   const cbRes = await app.fetch(
     new Request(
       `https://auth.wideopenweb.com/callback/github?code=abc123&state=${encodeURIComponent(state)}`,
@@ -105,6 +148,7 @@ test('full GitHub OAuth flow issues verifiable WOWA attestation', async () => {
     )
   );
   assert.equal(cbRes.status, 302);
+  assert.ok(receivedCodeVerifier, 'PKCE code_verifier must be sent to token endpoint');
   const redirectBack = new URL(cbRes.headers.get('location'));
   assert.equal(redirectBack.origin, 'https://benlackey.com');
   const hashParams = new URLSearchParams(redirectBack.hash.replace(/^#/, ''));
@@ -122,18 +166,48 @@ test('full GitHub OAuth flow issues verifiable WOWA attestation', async () => {
   assert.equal(verifyRes.status, 200);
   const verified = await verifyRes.json();
   assert.equal(verified.valid, true);
-  assert.equal(verified.payload.sub, 'github:benofben');
+  assert.equal(verified.payload.sub, 'github:42');
+  assert.equal(verified.payload.handle, 'github:benofben');
+  assert.equal(verified.payload.aud, 'https://benlackey.com');
+  assert.ok(verified.payload.jti);
   assert.equal(verified.payload.provider, 'github');
   assert.equal(verified.payload.email, 'ben@example.com');
+  assert.equal(verified.payload.email_verified, true);
 
-  // 4. Verify offline via verifyWowaAttestation using JWKS
+  // 4. Verify offline via verifyWowaAttestation with explicit issuer & audience
   const offline = await verifyWowaAttestation(token, {
     issuer: 'https://auth.wideopenweb.com',
+    expectedAudience: 'https://benlackey.com',
     fetchImpl: (u) => app.fetch(new Request(u)),
   });
+  assert.equal(offline.payload.sub, 'github:42');
   assert.equal(offline.payload.handle, 'github:benofben');
 
-  // 5. Reject tampered token
+  // 5. Verify offline with allowedIssuers
+  const allowedOffline = await verifyWowaAttestation(token, {
+    allowedIssuers: ['https://auth.wideopenweb.com'],
+    expectedAudience: 'https://benlackey.com',
+    fetchImpl: (u) => app.fetch(new Request(u)),
+  });
+  assert.equal(allowedOffline.payload.sub, 'github:42');
+
+  // 6. Reject missing issuer/allowedIssuers (prevents untrusted iss spoofing)
+  await assert.rejects(
+    verifyWowaAttestation(token, { fetchImpl: (u) => app.fetch(new Request(u)) }),
+    /Trusted issuer or allowedIssuers is required/
+  );
+
+  // 7. Reject audience mismatch
+  await assert.rejects(
+    verifyWowaAttestation(token, {
+      issuer: 'https://auth.wideopenweb.com',
+      expectedAudience: 'https://wideopenweb.com',
+      fetchImpl: (u) => app.fetch(new Request(u)),
+    }),
+    /Audience mismatch/
+  );
+
+  // 8. Reject tampered token
   const tampered = token.slice(0, -4) + 'AAAA';
   const badRes = await app.fetch(
     new Request('https://auth.wideopenweb.com/verify', {
@@ -145,7 +219,8 @@ test('full GitHub OAuth flow issues verifiable WOWA attestation', async () => {
   assert.equal(badRes.status, 401);
 });
 
-test('Google, Microsoft, and Facebook callbacks normalize to the same attestation schema', async () => {
+test('Google, Microsoft, X, and Facebook callbacks normalize to the same attestation schema', async () => {
+  let xTokenAuthHeader = null;
   const cases = [
     {
       provider: 'google',
@@ -159,6 +234,7 @@ test('Google, Microsoft, and Facebook callbacks normalize to the same attestatio
           picture: 'https://lh3.googleusercontent.com/a',
         },
       },
+      expectedSub: 'google:1001',
       expectedHandle: 'google:alice@gmail.com',
     },
     {
@@ -171,7 +247,27 @@ test('Google, Microsoft, and Facebook callbacks normalize to the same attestatio
           mail: 'bob@outlook.com',
         },
       },
+      expectedSub: 'microsoft:ms-99',
       expectedHandle: 'microsoft:bob@outlook.com',
+    },
+    {
+      provider: 'x',
+      mocks: {
+        'https://api.x.com/2/oauth2/token': (_url, opts) => {
+          xTokenAuthHeader = opts.headers.Authorization;
+          return { access_token: 'x_tok' };
+        },
+        'https://api.x.com/2/users/me': {
+          data: {
+            id: '98765',
+            name: 'Ben Lackey',
+            username: 'benlackey',
+            profile_image_url: 'https://pbs.twimg.com/profile_images/1_normal.jpg',
+          },
+        },
+      },
+      expectedSub: 'x:98765',
+      expectedHandle: 'x:benlackey',
     },
     {
       provider: 'facebook',
@@ -184,6 +280,7 @@ test('Google, Microsoft, and Facebook callbacks normalize to the same attestatio
           picture: { data: { url: 'https://graph.facebook.com/77/picture' } },
         },
       },
+      expectedSub: 'facebook:fb-77',
       expectedHandle: 'facebook:fb-77',
     },
   ];
@@ -211,10 +308,35 @@ test('Google, Microsoft, and Facebook callbacks normalize to the same attestatio
     const { payload } = await verifyJwt(token, jwks.keys[0], {
       expectedIssuer: 'https://auth.wideopenweb.com',
       expectedTyp: 'wowa+jwt',
+      expectedAudience: 'https://wideopenweb.com',
     });
     assert.equal(payload.provider, c.provider);
+    assert.equal(payload.sub, c.expectedSub);
     assert.equal(payload.handle, c.expectedHandle);
+    assert.equal(payload.aud, 'https://wideopenweb.com');
   }
+
+  assert.equal(xTokenAuthHeader, `Basic ${btoa('x_id:x_secret')}`);
+});
+
+test('redirects cleanly with #wowa_error when user cancels OAuth', async () => {
+  const app = await makeTestApp();
+  const start = await app.fetch(
+    new Request('https://auth.wideopenweb.com/auth/github?redirect_uri=https://benlackey.com/posts/wow/')
+  );
+  const state = new URL(start.headers.get('location')).searchParams.get('state');
+  const cookie = start.headers.get('set-cookie').split(';')[0];
+
+  const cb = await app.fetch(
+    new Request(
+      `https://auth.wideopenweb.com/callback/github?error=access_denied&state=${encodeURIComponent(state)}`,
+      { headers: { Cookie: cookie } }
+    )
+  );
+  assert.equal(cb.status, 302);
+  const target = new URL(cb.headers.get('location'));
+  assert.equal(target.origin, 'https://benlackey.com');
+  assert.equal(target.hash, '#wowa_error=access_denied');
 });
 
 test('rejects callback when CSRF state cookie is missing', async () => {
