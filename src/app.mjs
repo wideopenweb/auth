@@ -10,6 +10,7 @@ import {
   getProviderConfig,
   listConfiguredProviders,
 } from './providers.mjs';
+import { WOWA_CLIENT_JS, WOWA_VERIFY_JS } from './static-modules.mjs';
 
 const STATE_COOKIE = 'wowa_state_nonce';
 const STATE_TTL_SECONDS = 600;
@@ -57,7 +58,69 @@ function resolveIssuer(request, env) {
   return `${u.protocol}//${u.host}`;
 }
 
-function isAllowedRedirect(targetUrl, issuer, env) {
+function js(body, status = 200) {
+  return new Response(body, {
+    status,
+    headers: {
+      'Content-Type': 'application/javascript; charset=utf-8',
+      'Access-Control-Allow-Origin': '*',
+      'Cache-Control': 'public, max-age=300',
+    },
+  });
+}
+
+function isPrivateHost(hostname) {
+  const h = hostname.toLowerCase();
+  if (h === 'localhost' || h.endsWith('.local') || h.endsWith('.internal')) return true;
+  if (/^(127\.|10\.|192\.168\.|169\.254\.|0\.|\[::1\]|\[fc|\[fd|\[fe80)/i.test(h)) return true;
+  if (/^172\.(1[6-9]|2\d|3[01])\./.test(h)) return true;
+  return false;
+}
+
+async function checkWellKnownOptIn(origin, hostname, issuer, fetchImpl) {
+  if (isPrivateHost(hostname)) return false;
+  const cleanIssuer = issuer.replace(/\/+$/, '');
+
+  // 1. Explicit /.well-known/wowa.json opt-in
+  try {
+    const res = await fetchImpl(`${origin}/.well-known/wowa.json`, {
+      headers: { Accept: 'application/json', 'User-Agent': 'wowa-auth' },
+    });
+    if (res.ok) {
+      const doc = await res.json();
+      const single = String(doc?.issuer || doc?.wowa_issuer || '').replace(/\/+$/, '');
+      const list = Array.isArray(doc?.issuers)
+        ? doc.issuers.map((s) => String(s).replace(/\/+$/, ''))
+        : [];
+      if (single === cleanIssuer || list.includes(cleanIssuer) || doc?.allow === true) {
+        return true;
+      }
+    }
+  } catch {
+    // ignore fetch/parse errors and try wow-identity.json
+  }
+
+  // 2. Existing Wide Open Web identity manifest (/.well-known/wow-identity.json)
+  try {
+    const res = await fetchImpl(`${origin}/.well-known/wow-identity.json`, {
+      headers: { Accept: 'application/json', 'User-Agent': 'wowa-auth' },
+    });
+    if (res.ok) {
+      const doc = await res.json();
+      const claimedDomain = String(doc?.domain || '').toLowerCase().replace(/^www\./, '');
+      const reqDomain = hostname.toLowerCase().replace(/^www\./, '');
+      if (claimedDomain && claimedDomain === reqDomain) {
+        return true;
+      }
+    }
+  } catch {
+    // ignore
+  }
+
+  return false;
+}
+
+async function isAllowedRedirect(targetUrl, issuer, env, fetchImpl = fetch) {
   let parsed;
   try {
     parsed = new URL(targetUrl);
@@ -78,18 +141,33 @@ function isAllowedRedirect(targetUrl, issuer, env) {
       // ignore malformed origin
     }
   }
-  return allowed.has(parsed.origin);
+  if (allowed.has(parsed.origin)) return true;
+
+  // Dynamic zero-config opt-in for any public HTTPS site publishing /.well-known/wowa.json or wow-identity.json
+  if (parsed.protocol === 'https:' && env.WOWA_DISABLE_WELL_KNOWN_OPT_IN !== 'true') {
+    return checkWellKnownOptIn(parsed.origin, parsed.hostname, issuer, fetchImpl);
+  }
+
+  return false;
 }
 
 function renderHomePage({ issuer, providers, ephemeralKey }) {
-  const buttons = providers
-    .map((p) => {
-      if (p.configured) {
-        return `<a class="btn btn-primary" href="/auth/${p.id}?redirect_uri=${encodeURIComponent(issuer + '/')}">Sign in with ${p.label}</a>`;
-      }
-      return `<span class="btn btn-disabled" title="Set ${p.id.toUpperCase()}_CLIENT_ID and ${p.id.toUpperCase()}_CLIENT_SECRET to enable">${p.label} (not configured)</span>`;
-    })
-    .join('\n        ');
+  const configured = providers.filter((p) => p.configured);
+  const buttons =
+    configured.length > 0
+      ? configured
+          .map((p) => {
+            const icon = PROVIDER_ICONS[p.id] || '';
+            return `<a class="btn btn-provider" href="/auth/${escapeHtml(p.id)}?redirect_uri=${encodeURIComponent(issuer + '/')}">${icon}<span>Sign in with ${escapeHtml(p.label)}</span></a>`;
+          })
+          .join('\n        ')
+      : '<p class="muted">No OAuth providers configured yet. Run <code>npm run setup</code> or set provider env vars to enable sign-in.</p>';
+
+  const snippetHtml = escapeHtml(
+`<script type="module" src="${issuer}/wowa.js"></script>
+<wowa-login></wowa-login>`
+  );
+  const wellKnownJson = escapeHtml(`{\n  "issuer": "${issuer}"\n}`);
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -98,62 +176,94 @@ function renderHomePage({ issuer, providers, ephemeralKey }) {
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>WOWA — Wide Open Web Auth</title>
   <style>
-    :root { --bg:#0b0f14; --card:#111822; --text:#eef2f6; --muted:#94a3b8; --accent:#2dd4bf; --border:rgba(148,163,184,0.18); }
+    :root { --bg:#0b0f14; --card:#111822; --text:#eef2f6; --muted:#94a3b8; --accent:#6ee7b7; --border:rgba(148,163,184,0.18); }
     * { box-sizing:border-box; }
-    body { margin:0; font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif; background:var(--bg); color:var(--text); line-height:1.6; padding:32px 18px; }
-    .wrap { max-width:740px; margin:0 auto; }
-    h1 { margin:0 0 8px; letter-spacing:-0.03em; }
-    .sub { color:var(--muted); margin:0 0 24px; }
+    body { margin:0; font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif; background:var(--bg); color:var(--text); line-height:1.6; padding:36px 18px 56px; }
+    .wrap { max-width:760px; margin:0 auto; }
+    .badge { display:inline-block; font-size:0.72rem; font-weight:700; letter-spacing:0.08em; text-transform:uppercase; color:var(--accent); background:rgba(110,231,183,0.12); padding:3px 10px; border-radius:999px; margin-bottom:10px; }
+    h1 { margin:0 0 8px; letter-spacing:-0.03em; font-size:1.85rem; }
+    h2 { margin:0 0 12px; font-size:1.08rem; }
+    .sub { color:var(--muted); margin:0 0 26px; font-size:1rem; }
+    .muted { color:var(--muted); font-size:0.9rem; margin:0 0 12px; }
     .card { background:var(--card); border:1px solid var(--border); border-radius:14px; padding:22px; margin-bottom:18px; }
     .btns { display:flex; flex-wrap:wrap; gap:10px; }
-    .btn { display:inline-flex; align-items:center; padding:10px 16px; border-radius:10px; font-weight:600; text-decoration:none; border:1px solid var(--border); font-size:0.94rem; }
-    .btn-primary { background:var(--accent); color:#061316; border-color:var(--accent); }
-    .btn-disabled { color:var(--muted); opacity:0.55; cursor:not-allowed; }
-    pre { background:#080c11; border:1px solid var(--border); border-radius:10px; padding:14px; overflow-x:auto; font-size:0.84rem; color:#cbd5e1; }
+    .btn { display:inline-flex; align-items:center; gap:9px; padding:10px 15px; border-radius:10px; font-weight:600; text-decoration:none; border:1px solid var(--border); font-size:0.92rem; transition:background 0.15s, border-color 0.15s; }
+    .btn-provider { background:#182234; color:var(--text); }
+    .btn-provider:hover { background:#202e46; border-color:var(--accent); }
+    pre { background:#080c11; border:1px solid var(--border); border-radius:10px; padding:14px; overflow-x:auto; font-size:0.83rem; color:#cbd5e1; margin:10px 0 0; }
     code { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; }
     a { color:var(--accent); }
-    .warn { color:#fbbf24; font-size:0.86rem; margin-top:10px; }
+    ul { margin:0; padding-left:18px; }
+    li { margin-bottom:6px; }
+    .warn { color:#fbbf24; font-size:0.86rem; margin-top:12px; }
     .ok { color:var(--accent); font-weight:600; }
     .err { color:#f87171; font-weight:600; }
+    .foot { margin-top:24px; color:var(--muted); font-size:0.84rem; display:flex; flex-wrap:wrap; gap:14px; }
+    .foot a { color:var(--muted); text-decoration:none; }
+    .foot a:hover { color:var(--text); text-decoration:underline; }
   </style>
 </head>
 <body>
   <div class="wrap">
+    <div class="badge">Wide Open Web</div>
     <h1>Wide Open Web Auth (WOWA)</h1>
-    <p class="sub">Stateless, zero-database OAuth attestation broker. Providers verify who you are; your identity stays portable.</p>
+    <p class="sub">Stateless, zero-database OAuth attestation broker. Verify logins with major providers, get a short-lived ES256-signed <code>wowa+jwt</code>, and verify it offline with JWKS.</p>
 
     <div class="card">
-      <h2 style="margin-top:0;font-size:1.1rem;">Try Signing In</h2>
+      <h2>Try It Live</h2>
       <div class="btns">
         ${buttons}
       </div>
-      ${ephemeralKey ? '<p class="warn">Running with an ephemeral dev signing key. Run <code>npm run keygen</code> and set <code>WOWA_PRIVATE_JWK</code> for persistent signatures.</p>' : ''}
+      ${ephemeralKey ? '<p class="warn">Running with an ephemeral dev signing key. Run <code>npm run setup</code> or set <code>WOWA_PRIVATE_JWK</code> for persistent signatures.</p>' : ''}
     </div>
 
     <div class="card" id="result-card" style="display:none;">
-      <h2 style="margin-top:0;font-size:1.1rem;">Verified WOWA Attestation</h2>
+      <h2>Verified WOWA Attestation</h2>
       <p id="verify-status"></p>
       <pre id="payload-out"></pre>
-      <details>
+      <details style="margin-top:10px;">
         <summary style="cursor:pointer;color:var(--muted);">Raw WOWA JWT</summary>
         <pre id="token-out" style="word-break:break-all;white-space:pre-wrap;"></pre>
       </details>
     </div>
 
     <div class="card">
-      <h2 style="margin-top:0;font-size:1.1rem;">Discovery Endpoints</h2>
+      <h2>Add to Any Site in 2 Lines</h2>
+      <p class="muted">Drop <code>&lt;wowa-login&gt;</code> on any HTTPS page and publish <code>/.well-known/wowa.json</code> on your domain to opt in:</p>
+      <pre><code>${snippetHtml}</code></pre>
+      <pre><code>// https://yoursite.com/.well-known/wowa.json\n${wellKnownJson}</code></pre>
+    </div>
+
+    <div class="card">
+      <h2>Endpoints &amp; Offline Verification</h2>
       <ul>
-        <li><a href="/providers"><code>GET /providers</code></a> — Enabled OAuth providers</li>
-        <li><a href="/.well-known/jwks.json"><code>GET /.well-known/jwks.json</code></a> — Public ES256 key for offline verification</li>
+        <li><a href="/login?redirect_uri=${encodeURIComponent(issuer + '/')}"><code>GET /login?redirect_uri=...</code></a> — Hosted provider chooser</li>
+        <li><a href="/wowa.js"><code>GET /wowa.js</code></a> — Drop-in browser client &amp; <code>&lt;wowa-login&gt;</code> component</li>
+        <li><a href="/verify.mjs"><code>GET /verify.mjs</code></a> — Standalone WebCrypto ES256 verifier</li>
+        <li><a href="/.well-known/jwks.json"><code>GET /.well-known/jwks.json</code></a> — Public ES256 key for offline JWT verification</li>
         <li><a href="/.well-known/openid-configuration"><code>GET /.well-known/openid-configuration</code></a> — Broker discovery metadata</li>
-        <li><code>POST /verify</code> — Verify a WOWA JWT online (<code>{"token":"..."}</code>)</li>
+        <li><a href="/providers"><code>GET /providers</code></a> — Enabled OAuth providers</li>
       </ul>
+    </div>
+
+    <div class="foot">
+      <a href="https://github.com/wideopenweb/auth">GitHub (wideopenweb/auth)</a>
+      <a href="https://wideopenweb.com">wideopenweb.com</a>
+      <a href="/privacy">Privacy Policy</a>
+      <a href="/terms">Terms of Service</a>
     </div>
   </div>
   <script>
   (async function() {
     var hash = new URLSearchParams(location.hash.replace(/^#/, ''));
     var token = hash.get('wowa_token');
+    var errParam = hash.get('wowa_error');
+    if (errParam) {
+      history.replaceState(null, '', location.pathname);
+      document.getElementById('result-card').style.display = 'block';
+      document.getElementById('verify-status').innerHTML = '<span class="err">Sign-in cancelled: ' + errParam + '</span>';
+      return;
+    }
     if (!token) return;
     history.replaceState(null, '', location.pathname);
     document.getElementById('result-card').style.display = 'block';
@@ -348,7 +458,8 @@ function renderLoginPage({ providers, redirectUri }) {
 <body>
   <main class="card">
     <div class="badge">Wide Open Web Auth</div>
-    <h1>Sign in with WOW Auth</h1>
+    <h1 style="margin-bottom:6px;">Sign in with WOW Auth</h1>
+    <p class="subtitle">Continue to <strong>${escapeHtml(hostLabel)}</strong></p>
     <div class="providers">
       ${providerButtons}
     </div>
@@ -389,11 +500,25 @@ export function createWowaApp(env = {}, { fetchImpl = fetch } = {}) {
         );
       }
 
+      // Drop-in client & standalone verifier modules
+      if (request.method === 'GET' && pathname === '/wowa.js') {
+        return js(WOWA_CLIENT_JS);
+      }
+      if (request.method === 'GET' && pathname === '/verify.mjs') {
+        return js(WOWA_VERIFY_JS);
+      }
+
       // Hosted WOW Auth sign-in chooser: GET /login?redirect_uri=...
       if (request.method === 'GET' && pathname === '/login') {
         const redirectUri = url.searchParams.get('redirect_uri') || `${issuer}/`;
-        if (!isAllowedRedirect(redirectUri, issuer, env)) {
-          return json({ error: 'redirect_uri origin is not in WOWA_ALLOWED_ORIGINS' }, 400);
+        if (!(await isAllowedRedirect(redirectUri, issuer, env, fetchImpl))) {
+          return json(
+            {
+              error:
+                'redirect_uri origin is not in WOWA_ALLOWED_ORIGINS and has no valid /.well-known/wowa.json or /.well-known/wow-identity.json opt-in',
+            },
+            400
+          );
         }
         return html(
           renderLoginPage({
@@ -469,8 +594,14 @@ export function createWowaApp(env = {}, { fetchImpl = fetch } = {}) {
         }
 
         const redirectUri = url.searchParams.get('redirect_uri') || `${issuer}/`;
-        if (!isAllowedRedirect(redirectUri, issuer, env)) {
-          return json({ error: 'redirect_uri origin is not in WOWA_ALLOWED_ORIGINS' }, 400);
+        if (!(await isAllowedRedirect(redirectUri, issuer, env, fetchImpl))) {
+          return json(
+            {
+              error:
+                'redirect_uri origin is not in WOWA_ALLOWED_ORIGINS and has no valid /.well-known/wowa.json or /.well-known/wow-identity.json opt-in',
+            },
+            400
+          );
         }
 
         const nonce = randomToken(16);
@@ -555,7 +686,7 @@ export function createWowaApp(env = {}, { fetchImpl = fetch } = {}) {
               if (
                 sp.provider === provider.id &&
                 sp.nonce === cookieNonce &&
-                isAllowedRedirect(sp.redirect_uri, issuer, env)
+                (await isAllowedRedirect(sp.redirect_uri, issuer, env, fetchImpl))
               ) {
                 const target = new URL(sp.redirect_uri);
                 target.hash = `wowa_error=${encodeURIComponent(oauthError)}`;

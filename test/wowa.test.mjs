@@ -352,3 +352,62 @@ test('rejects callback when CSRF state cookie is missing', async () => {
   const body = await cb.json();
   assert.match(body.error, /CSRF cookie/);
 });
+
+test('allows any HTTPS site with /.well-known/wowa.json or /.well-known/wow-identity.json opt-in', async () => {
+  const app = await makeTestApp(
+    {},
+    {
+      'https://alice.example/.well-known/wowa.json': {
+        issuer: 'https://auth.wideopenweb.com',
+      },
+      'https://bob.example/.well-known/wowa.json': () => {
+        throw new Error('404');
+      },
+      'https://bob.example/.well-known/wow-identity.json': {
+        version: '0.1',
+        domain: 'bob.example',
+      },
+    }
+  );
+
+  const aliceLogin = await app.fetch(
+    new Request('https://auth.wideopenweb.com/login?redirect_uri=https://alice.example/post/')
+  );
+  assert.equal(aliceLogin.status, 200);
+  const aliceHtml = await aliceLogin.text();
+  assert.match(aliceHtml, /Continue to <strong>alice\.example<\/strong>/);
+
+  const bobAuth = await app.fetch(
+    new Request('https://auth.wideopenweb.com/auth/github?redirect_uri=https://bob.example/')
+  );
+  assert.equal(bobAuth.status, 302);
+
+  // Private/localhost origins are never allowed via .well-known
+  const localBlocked = await app.fetch(
+    new Request('https://auth.wideopenweb.com/login?redirect_uri=https://127.0.0.1/steal')
+  );
+  assert.equal(localBlocked.status, 400);
+});
+
+test('serves /wowa.js, /verify.mjs, and polished landing page on /', async () => {
+  const app = await makeTestApp();
+
+  const homeRes = await app.fetch(new Request('https://auth.wideopenweb.com/'));
+  assert.equal(homeRes.status, 200);
+  const homeHtml = await homeRes.text();
+  assert.match(homeHtml, /Add to Any Site in 2 Lines/);
+  assert.match(homeHtml, /wowa-login/);
+
+  const clientRes = await app.fetch(new Request('https://auth.wideopenweb.com/wowa.js'));
+  assert.equal(clientRes.status, 200);
+  assert.match(clientRes.headers.get('content-type'), /application\/javascript/);
+  const clientJs = await clientRes.text();
+  assert.match(clientJs, /export function initWowa/);
+  assert.match(clientJs, /customElements\.define\('wowa-login'/);
+
+  const verifyRes = await app.fetch(new Request('https://auth.wideopenweb.com/verify.mjs'));
+  assert.equal(verifyRes.status, 200);
+  assert.match(verifyRes.headers.get('content-type'), /application\/javascript/);
+  const verifyJs = await verifyRes.text();
+  assert.match(verifyJs, /export async function verifyWowaAttestation/);
+});
